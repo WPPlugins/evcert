@@ -1,0 +1,96 @@
+<?php
+/**
+ * Where the plugin's stylesheets and scripts are. Their sources are assets/scss
+ * and assets/es, built by `npm run build` (bin/build-assets.mjs) into
+ * assets/css and assets/js, in a readable copy and a .min one. Like WordPress
+ * core, the .min files load unless SCRIPT_DEBUG is on; on a "local"
+ * environment the readable ones load, with the file's time as the version.
+ *
+ * @package Evcert
+ */
+
+namespace Evcert\Assets;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * What to load: the file name suffix and where the version comes from.
+ *
+ * @param bool $debug Whether SCRIPT_DEBUG is on.
+ * @param bool $local Whether the environment type is "local".
+ * @return array{suffix: string, version: string} The suffix ('' or '.min') and the version source ('mtime' or 'plugin').
+ */
+function choose( $debug, $local ) {
+	return array(
+		'suffix'  => ( $debug || $local ) ? '' : '.min',
+		'version' => $local ? 'mtime' : 'plugin',
+	);
+}
+
+/**
+ * The address and version of a built stylesheet or script.
+ *
+ * @param string $name Name of the entry: "generator" for assets/css/generator.css.
+ * @param string $type "css" or "js".
+ * @return array{url: string, version: string}
+ */
+function src( $name, $type ) {
+	$debug  = defined( 'SCRIPT_DEBUG' ) && SCRIPT_DEBUG;
+	$local  = 'local' === wp_get_environment_type();
+	$choice = choose( $debug, $local );
+	$dir    = dirname( __DIR__ ) . '/assets/' . $type . '/';
+	$file   = $name . $choice['suffix'] . '.' . $type;
+	// Half-built: the other copy is as good.
+	if ( ! is_readable( $dir . $file ) ) {
+		$other = $name . ( '' === $choice['suffix'] ? '.min' : '' ) . '.' . $type;
+		if ( is_readable( $dir . $other ) ) {
+			$file = $other;
+		} elseif ( $debug || $local ) {
+			_doing_it_wrong( __FUNCTION__, esc_html( 'The assets are not built. Run "npm ci && npm run build" in the plugin folder.' ), esc_html( \Evcert\VERSION ) );
+		}
+	}
+	$mtime = 'mtime' === $choice['version'] && is_readable( $dir . $file ) ? (int) filemtime( $dir . $file ) : 0;
+
+	return array(
+		'url'     => plugins_url( 'assets/' . $type . '/' . $file, dirname( __DIR__ ) . '/evcert.php' ),
+		'version' => $mtime ? (string) $mtime : \Evcert\VERSION,
+	);
+}
+
+/**
+ * A text as a double-quoted CSS string (for a url() or a content:), escaped for that context: a quote or a backslash cannot end
+ * the string, a new line or another control character cannot break the rule, and < and > cannot end the style element it is printed in.
+ * An address keeps its & (esc_url() would write &#038;, which CSS never decodes).
+ *
+ * @param string $text Text.
+ * @return string E.g. "https://example.org/a.ttf".
+ */
+function css_string( $text ) {
+	$escaped = preg_replace_callback(
+		'/[\\\\"<>\x00-\x1f\x7f]/',
+		static function ( $found ) {
+			$char = $found[0];
+			if ( '\\' === $char || '"' === $char ) {
+				return '\\' . $char;
+			}
+
+			return '\\' . dechex( ord( $char ) ) . ' ';
+		},
+		(string) $text
+	);
+
+	return '"' . $escaped . '"';
+}
+
+/**
+ * JSON for an inline script: "<", ">" and "&" are written as \u escapes, so no value can end the script tag or open a comment
+ * in it ("</script>", "<!--"), whatever the data holds (docs/decisions/0109). Every wp_add_inline_script() of the plugin goes
+ * through it (InlineScriptTest).
+ *
+ * @param mixed $value The data.
+ * @return string
+ */
+function inline_json( $value ) {
+	$json = wp_json_encode( $value, JSON_HEX_TAG | JSON_HEX_AMP );
+	return false === $json ? 'null' : $json;
+}
